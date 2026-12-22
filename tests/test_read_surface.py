@@ -83,7 +83,7 @@ def test_changes_all_stops_at_an_empty_page(api, client):
     ]
     assert [c.molid for c in client.molecules.changes().all()] == [1]
     assert route.call_count == 2
-    assert route.calls.last.request.url.params["cursor"] == "c1"
+    assert route.calls.last.request.url.params["since"] == "c1"
 
 
 def _json(body, status=200):

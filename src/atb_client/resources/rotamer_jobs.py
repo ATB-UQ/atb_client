@@ -72,7 +72,7 @@ class RotamerJobs(Resource):
             raise ValueError(f"until must be one of {WAIT_UNTIL}, not {until!r}")
         deadline = _ops.Deadline(timeout)
         while True:
-            job = yield from _get(self._client, job_id)
+            job = yield from _get(self._client, job_id, deadline)
             if job.state in ROTAMER_FAILED_STATES:
                 raise RotamerJobFailed(job)
             if job.reached(until):
@@ -85,9 +85,13 @@ class RotamerJobs(Resource):
             yield Sleep(deadline.clamp(interval))
 
 
-def _get(client, job_id: int):
+def _get(client, job_id: int, deadline: Optional[_ops.Deadline] = None):
     """Fetch one rotamer job, bound to `client`."""
     response = yield from request(
-        client, "GET", f"rotamer-jobs/{int(job_id)}", not_found=RotamerJobNotFound
+        client,
+        "GET",
+        f"rotamer-jobs/{int(job_id)}",
+        not_found=RotamerJobNotFound,
+        deadline=deadline,
     )
     return _ops.bind(RotamerJob.model_validate(response.json()), client)

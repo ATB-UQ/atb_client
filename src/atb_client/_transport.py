@@ -12,6 +12,12 @@ honoured as the delay; one longer than ``max_retry_after`` (default 60 s — e.g
 limit that resets at midnight UTC) is not slept on, and the exception is raised at
 once so the caller can decide.
 
+A call with a ``deadline`` (every method with its own ``timeout=``) keeps its retries
+inside it: a retry that could not start before the deadline is not slept for, and the
+error it would have retried is raised. Each attempt's httpx timeouts are cut to the time
+left plus :data:`DEADLINE_GRACE`, and a ``?wait=`` to the time left. The first attempt is
+always sent, so a poll loop still gets its last look at the deadline itself.
+
 Redirects (``301``/``302``/``303``/``307``/``308``) are followed for ``GET`` and
 ``HEAD`` only, at most :data:`MAX_REDIRECTS` in a row. The server answers ``301`` for a
 merged duplicate molecule, rewriting ``Location`` to the canonical molid with the
@@ -43,6 +49,9 @@ RETRY_STATUSES = frozenset({429, 502, 503, 504})
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 REDIRECT_METHODS = frozenset({"GET", "HEAD"})
 MAX_REDIRECTS = 5
+#: Seconds an attempt may run past the caller's deadline: the server answers a ``?wait=``
+#: that ends at the deadline just after it, and that answer (often a job) is wanted.
+DEADLINE_GRACE = 10.0
 
 
 # --------------------------------------------------------------------------- effects
@@ -116,6 +125,20 @@ def _clean_params(params: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return out or None
 
 
+def _attempt_timeout(client: Any, deadline: _clock.Deadline) -> httpx.Timeout:
+    """The client's httpx timeouts, none longer than the deadline and its grace allow."""
+    ceiling = max(0.0, deadline.remaining() or 0.0) + DEADLINE_GRACE
+    base = client._http.timeout
+
+    def cut(value: Optional[float]) -> float:
+        """`value` (``None``: unlimited) or the ceiling, whichever is shorter."""
+        return ceiling if value is None else min(value, ceiling)
+
+    return httpx.Timeout(
+        connect=cut(base.connect), read=cut(base.read), write=cut(base.write), pool=cut(base.pool)
+    )
+
+
 def request(
     client: Any,
     method: str,
@@ -129,6 +152,7 @@ def request(
     default_name: Optional[str] = None,
     not_found: Type[NotFound] = NotFound,
     retry: bool = True,
+    deadline: Optional[_clock.Deadline] = None,
 ) -> Op:
     """Send one API request with retries; return the ``httpx.Response`` (status < 400).
 
@@ -136,8 +160,11 @@ def request(
     request streamed to a file, ``response.extensions['atb_written']`` is the path.
     ``retry=False`` sends it once whatever the policy: for a call that is not
     idempotent (``pipeline.qm.accept``), where a retry after a lost answer would be
-    refused for the success it cannot see.
+    refused for the success it cannot see. ``deadline`` bounds the retries, their delays
+    and each attempt's timeouts (see the module docstring).
     """
+    if deadline is not None and deadline.at is None:
+        deadline = None
     policy: RetryPolicy = client._retry
     if not retry:
         policy = RetryPolicy(
@@ -153,6 +180,12 @@ def request(
     redirects = 0
     while True:
         attempt += 1
+        options: Dict[str, Any] = {}
+        if deadline is not None:
+            options["timeout"] = _attempt_timeout(client, deadline)
+            if cleaned and "wait" in cleaned:  # a retry has less time left than the first try
+                left = int(max(0.0, deadline.remaining() or 0.0))
+                cleaned["wait"] = min(cleaned["wait"], left)
         req = client._http.build_request(
             method,
             url,
@@ -160,6 +193,7 @@ def request(
             json=json,
             content=content,
             headers=headers,
+            **options,
         )
         if strip_auth:
             req.headers.pop("Authorization", None)
@@ -167,11 +201,12 @@ def request(
         try:
             response = yield effect
         except httpx.TransportError as exc:
-            if attempt >= policy.max_attempts:
+            delay = policy.backoff(attempt)
+            if attempt >= policy.max_attempts or not _fits(delay, deadline):
                 raise NetworkError(
                     f"{method} {req.url} failed after {attempt} attempts: {exc!r}"
                 ) from exc
-            yield Sleep(policy.backoff(attempt))
+            yield Sleep(delay)
             continue
 
         status = response.status_code
@@ -195,7 +230,7 @@ def request(
             delay = retry_after_seconds(response)
             if delay is None:
                 delay = policy.backoff(attempt)
-            if delay <= policy.max_retry_after:
+            if delay <= policy.max_retry_after and _fits(delay, deadline):
                 yield Sleep(delay)
                 continue
         if status >= 400:
@@ -203,6 +238,12 @@ def request(
         if effect.written is not None:
             response.extensions["atb_written"] = effect.written
         return response
+
+
+def _fits(delay: float, deadline: Optional[_clock.Deadline]) -> bool:
+    """True when a retry after ``delay`` seconds would still start before ``deadline``."""
+    remaining = None if deadline is None else deadline.remaining()
+    return remaining is None or delay < remaining
 
 
 def _same_origin(a: httpx.URL, b: httpx.URL) -> bool:

@@ -5,9 +5,9 @@ never-retry rule of ``pipeline.qm.accept``, the job-following ``generate_topolog
 ``write_lgf`` the finish tail uses, and the fallback of the exception mapping for the
 slugs the live server emits that ``exceptions._BY_SLUG`` does not list.
 
-``xfail(strict=True)`` tests document defects found by the review (see
-``WORKDIR/code_review_2026-10/atb_client.ALL.md``). Each starts to fail loudly, and
-must lose its marker, when the defect is fixed.
+The last section covers defects found by the review (see
+``WORKDIR/code_review_2026-10/atb_client.ALL.md``). One still open is marked
+``xfail(strict=True)``: it starts to fail loudly, and must lose its marker, when fixed.
 """
 
 from __future__ import annotations
@@ -144,14 +144,9 @@ def test_unlisted_server_slug_falls_back_to_its_status_family(api, client, slug,
     assert info.value.slug == slug
 
 
-# --------------------------------------------------------------------------- known defects (xfail)
+# ------------------------------------------------------------------------- defects the review found
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="review 2026-10 atb_client F1: page_of sends ?cursor=, "
-    "GET /molecules/changes takes ?since=, so .all() re-reads the first page",
-)
 def test_changes_all_passes_the_cursor_as_since(api, client):
     route = api.get("/molecules/changes")
 
@@ -172,12 +167,6 @@ def test_changes_all_passes_the_cursor_as_since(api, client):
     assert seen == [1, 2]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="review 2026-10 atb_client F2: Page.all() stops at an empty "
-    "page, but /admin/molecules/stalled scans a window and may return an empty "
-    "page that still has next_cursor",
-)
 def test_stalled_all_continues_past_an_empty_scan_window(api, client):
     route = api.get("/admin/molecules/stalled")
     route.side_effect = [

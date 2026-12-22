@@ -14,11 +14,11 @@ store and the ledger row; a late failure report is a no-op). ``qm.accept`` does 
 retry: a retried accept whose first attempt had succeeded would be refused as "already
 locked", and the caller could not tell the two apart.
 
-Caution (review 2026-10): ``qm.local_job`` and ``qm.gamess_job`` open a ledger row and
-answer ``409 already-run`` without ``rerun``, so they are *not* idempotent either, yet they
-use the default retry (429/502/503/504, connection errors). A retry after a lost answer
-raises ``Conflict`` for a job the server did hand out. No production 502/503/504 on these
-routes has been logged; passing ``retry=False`` here would be a behaviour change.
+``qm.local_job`` and ``qm.gamess_job`` open a ledger row, and without ``rerun`` the server
+answers ``409 already-run`` when there is one: a retry after a lost answer would be refused
+for a job the server did hand out, so they are sent once. With ``rerun=True`` the row is
+re-offered whatever it holds, and a second re-offer leaves it as the first did, so they
+retry like the rest.
 """
 
 from __future__ import annotations
@@ -48,10 +48,12 @@ class PipelineQM(Resource):
     def local_job(self, molid: int, calculation_type: str, *, rerun: bool = False):
         """``POST /pipeline/qm/local-jobs`` (v0.1 ``get_local``) → ``{molid,
         qm_calculation_type, starting_from, net_charge, files: {"input.pdb": ...}}``.
-        ``Conflict`` (``already-run``) without ``rerun``."""
+        ``Conflict`` (``already-run``) without ``rerun``, and then never retried."""
         body = {"molid": int(molid), "calculation_type": calculation_type, "rerun": bool(rerun)}
         return (
-            yield from _ops.json_call(self._client, "POST", "pipeline/qm/local-jobs", json=body)
+            yield from _ops.json_call(
+                self._client, "POST", "pipeline/qm/local-jobs", json=body, retry=bool(rerun)
+            )
         )
 
     @operation
@@ -64,14 +66,19 @@ class PipelineQM(Resource):
         rerun: bool = False,
     ):
         """``POST /pipeline/qm/jobs`` (v0.1 ``get_specific``) → ``{molid,
-        qm_calculation_type, starting_from, files: {"qm_input.inp": ...}}``."""
+        qm_calculation_type, starting_from, files: {"qm_input.inp": ...}}``. Never retried
+        without ``rerun``, like :meth:`local_job`."""
         body = _drop_none(
             molid=int(molid),
             calculation_type=calculation_type,
             starting_from=starting_from,
             rerun=bool(rerun),
         )
-        return (yield from _ops.json_call(self._client, "POST", "pipeline/qm/jobs", json=body))
+        return (
+            yield from _ops.json_call(
+                self._client, "POST", "pipeline/qm/jobs", json=body, retry=bool(rerun)
+            )
+        )
 
     @operation
     def offer(
