@@ -181,7 +181,10 @@ class ResolvedConfig:
 
 
 def _check_url(url: str) -> str:
-    """Validate `url` is an absolute http(s) URL and refuse plain http off localhost."""
+    """Validate `url` is an absolute http(s) URL and refuse plain http off localhost.
+
+    `ATB_PLAIN_HTTP_HOSTS` (comma-separated host names) allows it to those hosts too, for an ATB
+    whose own components talk to each other on a private network."""
     parts = urlsplit(url)
     if parts.scheme not in ("https", "http") or not parts.netloc:
         raise ConfigurationError(f"base_url must be an absolute http(s) URL, got {url!r}")
@@ -192,7 +195,8 @@ def _check_url(url: str) -> str:
             loopback = loopback or ipaddress.ip_address(host).is_loopback
         except ValueError:
             pass
-        if not loopback:
+        allowed = os.environ.get("ATB_PLAIN_HTTP_HOSTS", "").split(",")
+        if not loopback and host not in [name.strip() for name in allowed if name.strip()]:
             raise ConfigurationError(
                 f"refusing to send an API key over plain http to {host!r}; use https "
                 "(plain http is allowed for localhost only)"

@@ -69,6 +69,14 @@ def test_plain_http_refused_except_loopback():
     assert resolve(base_url="http://localhost:8001/api/v1").base_url.startswith("http://local")
 
 
+def test_plain_http_to_a_named_host(monkeypatch):
+    monkeypatch.setenv("ATB_PLAIN_HTTP_HOSTS", "api, internal")
+    assert resolve(base_url="http://api:8001/api/v1").base_url == "http://api:8001/api/v1"
+    for other in ("http://atb.uq.edu.au/api/v1", "http://api.example.org/api/v1"):
+        with pytest.raises(ConfigurationError, match="plain http"):
+            resolve(base_url=other)
+
+
 def test_client_uses_profile(config_file):
     atb = ATBClient(profile="staging")
     assert atb.base_url == "https://staging.example.org/api/v1"
