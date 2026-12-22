@@ -421,7 +421,7 @@ def test_submit_without_key_sends_no_header(api, client):
     route = api.post("/molecules").respond(201, json=molecule(31))
     client.molecules.submit("ATOM", netcharge=0)
     assert "Idempotency-Key" not in route.calls[0].request.headers
-    assert route.calls[0].request.url.params["wait"] == "120"
+    assert route.calls[0].request.url.params["wait"] == "25"
 
 
 def test_submit_key_reused(api, client):

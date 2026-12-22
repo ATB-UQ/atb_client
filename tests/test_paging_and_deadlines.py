@@ -1,5 +1,5 @@
 """Paging, retry budgets and one-shot hand-outs, on the sync and the async client alike
-(review 2026-10, findings F1, F2, F4 and F5)."""
+(review 2026-10, findings F1 to F5)."""
 
 from __future__ import annotations
 
@@ -306,6 +306,53 @@ def test_wait_all_rides_over_a_short_outage(api, drive, clock):
     found = drive().stream(lambda c: c.molecules.wait_all([7], timeout=600))
     assert [(molid, state.stage) for molid, state in found] == [(7, "finished")]
     assert len(clock.sleeps) == 1
+
+
+# --------------------------------------------------------------------------- F3: ?wait= and the
+# client's read timeout
+
+
+def holds(clock, seconds):
+    """A server whose work takes ``seconds``: it holds a request for its ``?wait=`` and then
+    answers 202 with the job. A client that reads for less than that times out."""
+    start, posts = clock.now, []
+
+    def submit(request):
+        wait, read = int(request.url.params["wait"]), request.extensions["timeout"]["read"]
+        posts.append(wait)
+        if read is not None and read < wait:
+            clock.now += read
+            raise httpx.ReadTimeout("held", request=request)
+        clock.now += wait
+        return httpx.Response(202, json={"id": "01JOB", "state": "running"})
+
+    def job(request):
+        done = clock.now >= start + seconds
+        state = {"state": "done", "result": {"built": True}} if done else {"state": "running"}
+        return httpx.Response(200, json=dict({"id": "01JOB"}, **state))
+
+    return submit, job, posts
+
+
+@pytest.mark.parametrize(
+    "timeout,asked",
+    [(None, 25), (60, 55), (120, 115), (400, 120), (3, 0), (httpx.Timeout(None), 120)],
+    ids=["default", "60", "120", "400", "3", "unlimited"],
+)
+def test_a_slow_call_is_sent_once_and_its_job_polled(api, drive, clock, timeout, asked):
+    submit, job, posts = holds(clock, 200)
+    api.post("/pipeline/molecules/21/topology:generate").side_effect = submit
+    api.get("/jobs/01JOB").side_effect = job
+    d = drive(timeout=timeout)
+    result = d.call(lambda c: c.pipeline.molecules.generate_topology(21, timeout=600))
+    assert result == {"built": True}
+    assert posts == [asked]
+
+
+def test_a_wait_without_a_timeout_stays_below_the_read_timeout(api, drive):
+    route = api.post("/admin/molecules/21/cache:invalidate").respond(200, json={"molid": 21})
+    assert drive().call(lambda c: c.admin.molecules.cache_invalidate(21)) == {"molid": 21}
+    assert route.calls.last.request.url.params["wait"] == "25"
 
 
 # --------------------------------------------------------------------------- F5: job hand-outs

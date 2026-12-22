@@ -38,7 +38,7 @@ def test_download_202_dance_to_completion(api, client, clock, tmp_path):
     assert path.read_bytes() == b"[ moleculetype ]\n"
     assert jobs.call_count == 3
     assert clock.sleeps == [1.0, 2.0]  # 1 s → 30 s backoff
-    assert files.calls[0].request.url.params["wait"] == "120"
+    assert files.calls[0].request.url.params["wait"] == "25"
 
 
 def test_job_poll_backoff_caps_at_30s(api, client, clock):

@@ -30,6 +30,8 @@ from .models import Job, Molecule, MoleculeStatus, Page
 #: The server caps ``?wait=`` at 120 s (D8); its default is 30 s.
 SERVER_MAX_WAIT = 120
 SERVER_DEFAULT_WAIT = 30
+#: Seconds the ``?wait=`` ends before the client's read timeout, for the answer to arrive.
+WAIT_MARGIN = 5
 JOB_POLL_START = 1.0
 JOB_POLL_MAX = 30.0
 JOB_POLL_FACTOR = 2.0
@@ -169,14 +171,17 @@ def job_from_accepted(client: Any, response: httpx.Response) -> Job:
     return bind(Job(id=job_id, state="queued"), client)
 
 
-def server_wait(deadline: Deadline, wait: Optional[float] = None) -> int:
-    """The ``?wait=`` to ask for: the caller's remaining time, clamped to the server's cap."""
-    if wait is not None:
-        return int(max(0, min(SERVER_MAX_WAIT, wait)))
-    remaining = deadline.remaining()
-    if remaining is None:
-        return SERVER_DEFAULT_WAIT
-    return int(max(0, min(SERVER_MAX_WAIT, remaining)))
+def server_wait(client: Any, deadline: Deadline, wait: Optional[float] = None) -> int:
+    """The ``?wait=`` to ask for: the caller's remaining time, within the server's cap and
+    :data:`WAIT_MARGIN` below the client's read timeout. A longer one would end in a read
+    timeout and a second request, where the server's ``202`` gives a job to poll."""
+    if wait is None:
+        remaining = deadline.remaining()
+        wait = SERVER_DEFAULT_WAIT if remaining is None else remaining
+    read = client._http.timeout.read
+    if read is not None:
+        wait = min(wait, read - WAIT_MARGIN)
+    return int(max(0, min(SERVER_MAX_WAIT, wait)))
 
 
 def call_with_wait(
@@ -199,7 +204,7 @@ def call_with_wait(
     server answered within ``wait``, or ``("job", Job)`` — the finished job when
     ``follow_job``, the pending one otherwise. A failed job raises."""
     query = dict(params or {})
-    query["wait"] = server_wait(deadline, wait)
+    query["wait"] = server_wait(client, deadline, wait)
     response = yield from request(
         client,
         method,

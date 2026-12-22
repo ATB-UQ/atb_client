@@ -151,7 +151,7 @@ def test_submit_201(api, client):
         "public": True,
         "client_reference": "LIG-042",
     }
-    assert route.calls.last.request.url.params["wait"] == "120"
+    assert route.calls.last.request.url.params["wait"] == "25"
 
 
 def test_submit_batch(api, client):
