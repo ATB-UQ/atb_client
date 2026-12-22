@@ -5,9 +5,8 @@ never-retry rule of ``pipeline.qm.accept``, the job-following ``generate_topolog
 ``write_lgf`` the finish tail uses, and the fallback of the exception mapping for the
 slugs the live server emits that ``exceptions._BY_SLUG`` does not list.
 
-``xfail(strict=True)`` tests document defects found by the review (see
-``WORKDIR/code_review_2026-10/atb_client.ALL.md``). Each starts to fail loudly, and
-must lose its marker, when the defect is fixed.
+The last section covers defects the review found, since fixed (see
+``WORKDIR/code_review_2026-10/atb_client.ALL.md``).
 """
 
 from __future__ import annotations
@@ -87,7 +86,7 @@ def test_generate_topology_follows_a_202_job_to_its_result(api, client, clock):
         httpx.Response(200, json=_job("done", result={"built": ["54A7"]})),
     ]
     assert client.pipeline.molecules.generate_topology(21, timeout=120) == {"built": ["54A7"]}
-    assert post.calls.last.request.url.params["wait"] == "120"
+    assert post.calls.last.request.url.params["wait"] == "25"
 
 
 def test_write_lgf_job_failure_raises_the_mapped_problem(api, client):
@@ -144,14 +143,9 @@ def test_unlisted_server_slug_falls_back_to_its_status_family(api, client, slug,
     assert info.value.slug == slug
 
 
-# --------------------------------------------------------------------------- known defects (xfail)
+# ------------------------------------------------------------------------- defects the review found
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="review 2026-10 atb_client F1: page_of sends ?cursor=, "
-    "GET /molecules/changes takes ?since=, so .all() re-reads the first page",
-)
 def test_changes_all_passes_the_cursor_as_since(api, client):
     route = api.get("/molecules/changes")
 
@@ -172,12 +166,6 @@ def test_changes_all_passes_the_cursor_as_since(api, client):
     assert seen == [1, 2]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="review 2026-10 atb_client F2: Page.all() stops at an empty "
-    "page, but /admin/molecules/stalled scans a window and may return an empty "
-    "page that still has next_cursor",
-)
 def test_stalled_all_continues_past_an_empty_scan_window(api, client):
     route = api.get("/admin/molecules/stalled")
     route.side_effect = [
@@ -194,12 +182,6 @@ def test_stalled_all_continues_past_an_empty_scan_window(api, client):
     assert [item.molid for item in client.admin.molecules.stalled().all()] == [7]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="review 2026-10 atb_client F3: ?wait= is sized from the "
-    "caller's deadline (up to 120 s) and ignores the client's read timeout "
-    "(default 30 s), so a request the server holds ends in ReadTimeout and a retry",
-)
 def test_wait_parameter_does_not_exceed_the_read_timeout(api):
     route = api.get("/molecules/21/files/mtb_aa").respond(200, content=b"x")
     with ATBClient(api_key=KEY, base_url=BASE) as default_client:

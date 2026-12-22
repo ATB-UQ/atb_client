@@ -32,8 +32,8 @@ from .resources.structures import Structures
 
 TimeoutTypes = Union[None, float, int, httpx.Timeout]
 
-#: (connect, read, write, pool). A read of 30 s matches the server's synchronous
-#: ceiling; anything slower is a job and is waited for by polling, not by a held read.
+#: (connect, read, write, pool). The ``?wait=`` a call asks for stays below the read
+#: timeout (``_ops.server_wait``); anything slower is a job and is polled, not held.
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=30.0, write=30.0, pool=10.0)
 
 USER_AGENT = f"atb-client/{__version__} python/{platform.python_version()}"

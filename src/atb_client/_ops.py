@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional, Tuple, Type
 
 import httpx
 
-from . import _clock
+from ._clock import Deadline
 from ._transport import Op, Sleep, json_of, request
 from .exceptions import (
     JobFailed,
@@ -30,6 +30,8 @@ from .models import Job, Molecule, MoleculeStatus, Page
 #: The server caps ``?wait=`` at 120 s (D8); its default is 30 s.
 SERVER_MAX_WAIT = 120
 SERVER_DEFAULT_WAIT = 30
+#: Seconds the ``?wait=`` ends before the client's read timeout, for the answer to arrive.
+WAIT_MARGIN = 5
 JOB_POLL_START = 1.0
 JOB_POLL_MAX = 30.0
 JOB_POLL_FACTOR = 2.0
@@ -43,46 +45,29 @@ def bind(model: Any, client: Any) -> Any:
     return model
 
 
-class Deadline:
-    """``timeout`` seconds from now; ``None`` means no deadline."""
-
-    def __init__(self, timeout: Optional[float]) -> None:
-        """Start the deadline; `timeout=None` means it never expires."""
-        self.timeout = timeout
-        self.at = None if timeout is None else _clock.monotonic() + timeout
-
-    def remaining(self) -> Optional[float]:
-        """Seconds left, or `None` with no deadline."""
-        if self.at is None:
-            return None
-        return self.at - _clock.monotonic()
-
-    def expired(self) -> bool:
-        """True once `remaining()` has reached zero."""
-        remaining = self.remaining()
-        return remaining is not None and remaining <= 0
-
-    def clamp(self, delay: float) -> float:
-        """Shorten `delay` so it does not overrun the deadline."""
-        remaining = self.remaining()
-        return delay if remaining is None else max(0.0, min(delay, remaining))
-
-
 # --------------------------------------------------------------------------- molecules
 
 
-def get_molecule(client: Any, molid: int) -> Op:
+def get_molecule(client: Any, molid: int, deadline: Optional[Deadline] = None) -> Op:
     """Fetch a molecule by id."""
     response = yield from request(
-        client, "GET", f"molecules/{int(molid)}", not_found=MoleculeNotFound
+        client,
+        "GET",
+        f"molecules/{int(molid)}",
+        not_found=MoleculeNotFound,
+        deadline=deadline,
     )
     return bind(Molecule.model_validate(response.json()), client)
 
 
-def get_status(client: Any, molid: int) -> Op:
+def get_status(client: Any, molid: int, deadline: Optional[Deadline] = None) -> Op:
     """Fetch a molecule's processing status."""
     response = yield from request(
-        client, "GET", f"molecules/{int(molid)}/status", not_found=MoleculeNotFound
+        client,
+        "GET",
+        f"molecules/{int(molid)}/status",
+        not_found=MoleculeNotFound,
+        deadline=deadline,
     )
     return MoleculeStatus.model_validate(response.json())
 
@@ -108,9 +93,9 @@ def wait_molecule(
     deadline = Deadline(timeout)
     interval = poll_interval
     while True:
-        status = yield from get_status(client, molid)
+        status = yield from get_status(client, molid, deadline)
         if check_terminal(molid, status):
-            return (yield from get_molecule(client, molid))
+            return (yield from get_molecule(client, molid, deadline))
         if deadline.expired():
             raise Timeout(
                 f"molecule {molid} still at stage {status.stage!r} after {timeout} s",
@@ -123,9 +108,9 @@ def wait_molecule(
 # --------------------------------------------------------------------------- jobs
 
 
-def get_job(client: Any, job_id: str) -> Op:
+def get_job(client: Any, job_id: str, deadline: Optional[Deadline] = None) -> Op:
     """Fetch a job by id."""
-    response = yield from request(client, "GET", f"jobs/{job_id}")
+    response = yield from request(client, "GET", f"jobs/{job_id}", deadline=deadline)
     return bind(Job.model_validate(response.json()), client)
 
 
@@ -161,7 +146,7 @@ def wait_for_job(
     deadline = deadline or Deadline(timeout)
     interval = JOB_POLL_START
     while True:
-        job = yield from get_job(client, job_id)
+        job = yield from get_job(client, job_id, deadline)
         if job.done:
             return job
         if deadline.expired():
@@ -186,14 +171,17 @@ def job_from_accepted(client: Any, response: httpx.Response) -> Job:
     return bind(Job(id=job_id, state="queued"), client)
 
 
-def server_wait(deadline: Deadline, wait: Optional[float] = None) -> int:
-    """The ``?wait=`` to ask for: the caller's remaining time, clamped to the server's cap."""
-    if wait is not None:
-        return int(max(0, min(SERVER_MAX_WAIT, wait)))
-    remaining = deadline.remaining()
-    if remaining is None:
-        return SERVER_DEFAULT_WAIT
-    return int(max(0, min(SERVER_MAX_WAIT, remaining)))
+def server_wait(client: Any, deadline: Deadline, wait: Optional[float] = None) -> int:
+    """The ``?wait=`` to ask for: the caller's remaining time, within the server's cap and
+    :data:`WAIT_MARGIN` below the client's read timeout. A longer one would end in a read
+    timeout and a second request, where the server's ``202`` gives a job to poll."""
+    if wait is None:
+        remaining = deadline.remaining()
+        wait = SERVER_DEFAULT_WAIT if remaining is None else remaining
+    read = client._http.timeout.read
+    if read is not None:
+        wait = min(wait, read - WAIT_MARGIN)
+    return int(max(0, min(SERVER_MAX_WAIT, wait)))
 
 
 def call_with_wait(
@@ -216,7 +204,7 @@ def call_with_wait(
     server answered within ``wait``, or ``("job", Job)`` — the finished job when
     ``follow_job``, the pending one otherwise. A failed job raises."""
     query = dict(params or {})
-    query["wait"] = server_wait(deadline, wait)
+    query["wait"] = server_wait(client, deadline, wait)
     response = yield from request(
         client,
         method,
@@ -228,6 +216,7 @@ def call_with_wait(
         stream_to=stream_to,
         default_name=default_name,
         not_found=not_found,
+        deadline=deadline,
     )
     if response.status_code != 202:
         return ("response", response)
@@ -339,10 +328,14 @@ def page_of(
     method: str = "GET",
     page_cls: Optional[Type[Any]] = None,
     not_found: Type[NotFound] = NotFound,
+    cursor_param: str = "cursor",
+    empty_is_end: bool = False,
 ) -> Op:
     """Fetch one page and wire its ``.all()`` to fetch the next. ``page_cls`` is a
     :class:`Page` subclass for lists that carry more than ``items``/``next_cursor``/
-    ``total``; the default is ``Page[model]``."""
+    ``total``; the default is ``Page[model]``. ``cursor_param`` is the query parameter
+    the endpoint takes ``next_cursor`` back in. ``empty_is_end`` is for a feed that
+    returns a cursor on every page: ``.all()`` then stops at an empty one."""
     response = yield from request(client, method, path, params=params, not_found=not_found)
     body = response.json()
     if isinstance(body, builtins.list):  # a bare list is one complete page
@@ -352,6 +345,7 @@ def page_of(
     for item in page.items:
         bind(item, client)
     bind(page, client)
+    page._empty_is_end = empty_is_end
 
     def fetch(cursor: str) -> Op:
         """Fetch the page at `cursor`, wired the same way as the page it came from."""
@@ -359,10 +353,12 @@ def page_of(
             client,
             model,
             path,
-            {**params, "cursor": cursor},
+            {**params, cursor_param: cursor},
             method=method,
             page_cls=page_cls,
             not_found=not_found,
+            cursor_param=cursor_param,
+            empty_is_end=empty_is_end,
         )
 
     page._fetch = fetch

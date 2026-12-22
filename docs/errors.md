@@ -52,5 +52,7 @@ The full slug-to-exception table is `atb_client.exceptions._BY_SLUG`; see the
 ## Retrying
 
 Transient failures — 429, 502, 503, 504, connection errors — are retried automatically with
-backoff (see the [usage guide](usage.md#rate-limits-and-retries)). Everything else is raised
+backoff (see the [usage guide](usage.md#rate-limits-and-retries)), within the method's own `timeout=`
+if it has one. A method can therefore end in `Timeout` (the server was still working) or in the last
+transient error, such as `NetworkError` (the server was not answering). Everything else is raised
 straight to the caller.

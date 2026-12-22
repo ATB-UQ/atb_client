@@ -117,6 +117,13 @@ daily limit resetting at midnight, say) is not slept on: `RateLimited` is raised
 atb = ATBClient(max_attempts=8, max_retry_after=120)
 ```
 
+A method that takes its own `timeout=` (`download()`, `submit()`, `wait()`, ...) keeps its retries
+inside it: a retry that could not start before the timeout is not made, and the error it would have
+retried is raised. The last attempt may run up to 10 s past the timeout, so that an answer the
+server sends at the deadline is not lost. The limit is on waiting for the server: a download that
+keeps delivering data is not cut off. The client's own `timeout=` (`ATBClient(timeout=...)`) is
+different: it limits each connect, read and write of one attempt.
+
 `atb.me.usage()` returns today's weighted request count and limits, at no quota cost.
 
 ## Async

@@ -477,6 +477,8 @@ class Page(_Bound, Generic[T]):
 
     # Given a cursor, returns an _ops generator producing the next Page.
     _fetch: Optional[Callable[[str], Any]] = PrivateAttr(default=None)
+    # True for a feed that returns a cursor on every page, so an empty page is its end.
+    _empty_is_end: bool = PrivateAttr(default=False)
 
     def __iter__(self) -> Iterator[T]:  # type: ignore[override]
         return iter(self.items)
@@ -499,18 +501,28 @@ class Page(_Bound, Generic[T]):
     def all(self):
         """Every item on this page and all following pages.
 
-        Stops at a page with no ``next_cursor`` or with no items: ``GET
-        /molecules/changes`` returns a cursor even on an empty page, so that the caller
-        can resume from it later."""
+        Stops at a page with no ``next_cursor``. An empty page that has one is not the
+        end: a list that scans a window per page (``admin.molecules.stalled``) can find
+        nothing in it and still have more to scan. The exception is ``GET
+        /molecules/changes``, which returns a cursor on every page so that the caller can
+        resume from it later: there the first empty page is the end. Raises
+        :class:`~atb_client.ATBError` if the server repeats a cursor, rather than read the
+        same pages for ever."""
         from ._transport import Emit
+        from .exceptions import ATBError
 
         page: Page[T] = self
+        followed = set()
         while True:
             for item in page.items:
                 yield Emit(item)
-            if not page.next_cursor or not page.items or page._fetch is None:
+            cursor = page.next_cursor
+            if not cursor or page._fetch is None or (page._empty_is_end and not page.items):
                 return
-            page = yield from page._fetch(page.next_cursor)
+            if cursor in followed:
+                raise ATBError(f"the server returned next_cursor {cursor!r} twice; stopped paging")
+            followed.add(cursor)
+            page = yield from page._fetch(cursor)
 
 
 class Change(_Model):

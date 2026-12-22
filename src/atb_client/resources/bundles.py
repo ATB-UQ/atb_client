@@ -94,7 +94,12 @@ class Bundles(Resource):
             result = value.json() if kind == "response" else value.result_
             link = _relative(_link_of(result), self._client.base_url)
             response = yield from request(
-                self._client, "GET", link, stream_to=zip_path, default_name="bundle.zip"
+                self._client,
+                "GET",
+                link,
+                stream_to=zip_path,
+                default_name="bundle.zip",
+                deadline=deadline,
             )
             payload = _ops._download_result(response, zip_path)
 

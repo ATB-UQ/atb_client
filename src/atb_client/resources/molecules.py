@@ -98,7 +98,16 @@ class Molecules(Resource):
         ones included: keep the last one you saw as the next ``since``. ``.all()``
         stops at the first empty page."""
         params = {"since": since, "limit": limit}
-        return (yield from _ops.page_of(self._client, Change, "molecules/changes", params))
+        return (
+            yield from _ops.page_of(
+                self._client,
+                Change,
+                "molecules/changes",
+                params,
+                cursor_param="since",
+                empty_is_end=True,
+            )
+        )
 
     @operation
     def submit(
@@ -234,7 +243,7 @@ class Molecules(Resource):
         while pending:
             still: List[int] = []
             for molid in pending:
-                status: MoleculeStatus = yield from _ops.get_status(self._client, molid)
+                status: MoleculeStatus = yield from _ops.get_status(self._client, molid, deadline)
                 if status.is_terminal:
                     yield Emit((molid, status))
                 else:
@@ -351,6 +360,7 @@ class Molecules(Resource):
             f"jobs/{value.id}/result",
             stream_to=stream_to,
             default_name="remap.zip",
+            deadline=deadline,
         )
         return _ops._download_result(response, stream_to)
 

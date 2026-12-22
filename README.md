@@ -15,9 +15,9 @@ simulation engine wants, and search what already exists — from a script, with 
 > **Status: 0.1.0.dev0, the current ATB client.** The API v1 server has been live since
 > 2026-09-24 (`website/website/api_v1/`, design in the platform repo's `docs/api_v1_plan.md`) and
 > serves the read surface, submission, batches, bundles, structure search, jobs, the admin
-> surface and the service-key `pipeline.*` routes (`qm.local_job`, `qm.gamess_job`, `qm.offer`,
-> `qm.accept` (never retried), `qm.release`, `qm.sync`, `qm.local_result`, `qm.local_failure`,
-> `qm.logs`, and `molecules.remap_compound`, `update_compound`, `recompute_cpu_time`,
+> surface and the service-key `pipeline.*` routes (`qm.local_job` and `qm.gamess_job`, not retried
+> without `rerun`, `qm.offer`, `qm.accept` (never retried), `qm.release`, `qm.sync`,
+> `qm.local_result`, `qm.local_failure`, `qm.logs`, and `molecules.remap_compound`, `update_compound`, `recompute_cpu_time`,
 > `generate_topology`, `write_lgf`, `put_validation`, `notify`). The package is used in
 > production by the pipeline drivers; it is not yet released on PyPI (install from GitHub).
 > `tests/test_contract.py` checks the client against the server's published OpenAPI document.
@@ -210,6 +210,8 @@ Transient failures — 429, 502, 503, 504 and connection errors — are retried 
 with exponential backoff and jitter, sleeping for `Retry-After` when the server gives one. A
 `Retry-After` longer than a minute (a daily limit, say) is not slept on: `RateLimited` is
 raised at once with `.retry_after` set. Tune with `ATBClient(max_attempts=..., max_retry_after=...)`.
+A method's own `timeout=` bounds its retries too: one that could not start in time is not made,
+and the error it would have retried is raised.
 
 ## Command line
 
