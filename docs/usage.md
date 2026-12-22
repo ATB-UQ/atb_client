@@ -67,6 +67,46 @@ for molid, status in atb.molecules.wait_all(batch.molids, timeout=24 * 3600):
     print(molid, status.stage)
 ```
 
+## Reading what exists
+
+```python
+from atb_client import ATBClient
+
+atb = ATBClient()
+mine = atb.me.molecules(is_finished=False)          # GET /molecules?owner=me
+for m in atb.molecules.search(q="stilbene", fields=["formula", "common_name"]).all():
+    print(m.molid, m.formula)                       # a partial match costs 10 units, not 1
+
+files = atb.files.list(21)                          # FileList: .topology_hash, .forcefield
+print([f.name for f in files.cached])               # what can be downloaded right now
+old = atb.molecules.topologies(21)                  # every stored version, newest first
+print(atb.molecules.qm(21, level=2).levels)         # energies in kJ/mol
+print(atb.molecules.validation(21).emin_vac.rmsd_nm)
+print(atb.molecules.solvation(21).results)          # TI free energies, kJ/mol
+record = atb.molecules.parameters(21, hash=old.items[0].hash)   # the bonded-assignment record
+family = atb.molecules.tautomers(21)
+
+print(atb.forcefields.list().default_forcefield)
+atb.forcefields.mtb("54A7", format="gxx", path="54A7.mtb")
+for motif in atb.parameters.motifs(kind="bond", limit=50):
+    print(motif.key_hex, motif.value_median)
+print(atb.statistics.get().indicators)
+print(atb.structures.rmsd(molids=[21, 22]).rmsd)    # nm, after optimal alignment
+print(atb.me.get().scopes, atb.me.usage().daily_remaining)
+```
+
+Timestamps are timezone-aware UTC `datetime`s. A molid that was merged into another as a
+duplicate is redirected by the server (`301`) and followed, so `atb.molecules.get(20)` may
+return molecule 21; the key is sent on only while the redirect stays on the same host.
+
+## Molecule stages
+
+`mol.status.stage` is one of `queued`, `qm0`, `qm1`, `qm2` (in progress) or `finished`,
+`capped`, `failed`, `rejected` (terminal). `capped` is a real end state, not "still running":
+the molecule reached the highest QM level its size allows (for anything over ~50 atoms that is
+qm0) and has its topology. `wait()` returns on `finished` and `capped` and raises on the other
+two.
+
 ## Downloads and bundles
 
 ```python
@@ -104,6 +144,29 @@ result = job.result(timeout=600)  # blocks for this job specifically
 ```
 
 Polling a job or a molecule's `/status` costs no quota.
+
+## Rotamer searches and conformers
+
+A rotamer job searches a molecule's conformations (GFN2-xTB) and submits the lowest minima
+to the ATB. Any `read` key can follow one; requesting one is an admin call.
+
+```python
+page = atb.rotamer_jobs.list(compound_id=7)         # page.total > 0: it has had a job
+job = atb.rotamer_jobs.get(page.items[0].id)        # minima, their outcomes, coverage, advice
+job = atb.rotamer_jobs.wait(job.id, until="complete", timeout=24 * 3600)
+                                                    # RotamerJobFailed if failed or cancelled
+for c in atb.compounds.conformers(7, max_relative_energy=25.0).all():
+    print(c.molid, c.relative_energy)               # kJ/mol from the lowest; unscored last
+near = atb.molecules.conformations(21, max_relative_energy=25.0)   # molid order, filtered
+
+# retry-safe submission: the same key and structure never submits twice
+pending = atb.molecules.submit(pdb, netcharge=0, idempotency_key="run-42-lig-7", wait=False)
+```
+
+`submit(wait=False)` returns the pending `Job` when the server answers `202` (poll it with
+`atb.jobs.get` / `atb.jobs.wait`); `idempotency_key` is sent as the `Idempotency-Key` header, a
+retry with the same body is answered from the original job, and the same key with another
+body raises `IdempotencyKeyReused`.
 
 ## Rate limits and retries
 
